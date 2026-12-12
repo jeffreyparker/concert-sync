@@ -33,3 +33,6 @@ uv run concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
 | `--no-drift` | | skip clock-drift correction |
 | `--keep-phone-audio` | | keep phone audio as a 2nd, non-default track |
 | `--force` | | write output even if the match confidence is low |
+| `--nudge MS` | `0` | shift the recorder audio after syncing (+ = later) |
+
+After writing, the script re-checks the output against the phone's own audio and prints the remaining offset. If that's near 0 ms but it still looks off, the phone's own audio/video were offset (sound travel time from the stage, or phone recording latency). Fix by eye with `--nudge`, e.g. `--nudge -60`.

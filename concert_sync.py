@@ -21,6 +21,8 @@ Options:
     --no-drift          don't correct clock drift
     --keep-phone-audio  keep the phone's audio as a 2nd (non-default) track
     --force             write output even if the match looks unreliable
+    --nudge MS          shift the recorder audio by MS milliseconds after syncing
+                        (positive = later, negative = earlier)
 
 Needs: ffmpeg + ffprobe (version 6+) on PATH. Run with `uv run concert_sync.py ...`
 and uv installs numpy/scipy automatically (or `pip install numpy scipy`).
@@ -176,6 +178,28 @@ def measure_lufs(rec_in, chain):
     return float(m[-1])
 
 
+# ---------------------------------------------------------------- self-check
+def verify(out, phone16, phone_dur, phone_shift, nudge_ms):
+    """Re-measure the written file against the phone's own audio."""
+    new16 = decode(["-i", out], FINE_SR, map_spec="0:a:0")
+    errs = []
+    for t in np.linspace(0, max(phone_dur - 5, 0), 6):
+        needle = phone16[int(t * FINE_SR): int((t + 5) * FINE_SR)]
+        w0 = t + phone_shift - 0.5
+        if needle.size == 0 or w0 < 0:
+            continue
+        hay = new16[int(w0 * FINE_SR): int((w0 + 6) * FINE_SR)]
+        p, c = locate(hay, needle, FINE_SR)
+        if p is not None and c >= 2.0:
+            errs.append(((w0 + p) - (t + phone_shift)) * 1000)
+    if not errs:
+        print("  self-check: couldn't verify (no clean segments)")
+        return
+    lag = float(np.median(errs)) - nudge_ms   # + = new audio later than phone audio
+    print(f"  self-check vs phone audio: {lag:+.1f} ms (spread {np.ptp(errs):.1f} ms) "
+          f"at {len(errs)} points" + ("" if abs(lag) < 5 else "  <-- MISMATCH, please report"))
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -187,6 +211,7 @@ def main():
     ap.add_argument("--no-drift", action="store_true")
     ap.add_argument("--keep-phone-audio", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--nudge", type=float, default=0.0, metavar="MS")
     args = ap.parse_args()
 
     videos = [f for f in args.files if os.path.splitext(f)[1].lower() in VIDEO_EXT]
@@ -240,7 +265,7 @@ def main():
                      "Re-run with --force to write it anyway.")
 
         # map output t=0 (file start) into recorder time
-        b_out = b - a * (sa - s0)
+        b_out = b - a * (sa - s0) - a * args.nudge / 1000.0
         drift_ms = (a - 1) * vid_dur * 1000
         apply_drift = (not args.no_drift) and abs(drift_ms) > 2.0
         print(f"  result: recorder starts {'-' if b_out >= 0 else '+'}{abs(b_out):.4f}s relative to video, "
@@ -282,6 +307,7 @@ def main():
         run(cmd)
 
         final = measure_lufs(["-i", out], "anull")
+        verify(out, phone16, phone_dur, sa - s0, args.nudge)
         print(f"Done. Output loudness {final:.1f} LUFS -> {out}")
     finally:
         for f in os.listdir(tmpdir):
