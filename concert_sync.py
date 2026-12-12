@@ -41,12 +41,13 @@ from scipy.signal import resample_poly
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv"}
 AUDIO_EXT = {".wav", ".bwf", ".flac"}
-COARSE_SR = 4000      # whole-recording search
-FINE_SR = 16000       # precise per-segment alignment
-COARSE_CHUNK = 45.0   # seconds of phone audio used for the coarse search
-SEG_LEN = 8.0         # seconds per fine segment
+COARSE_SR, COARSE_HOP = 8000, 80   # 10 ms onset frames for the whole-recording search
+FINE_SR, FINE_HOP = 16000, 32      # 2 ms onset frames for precise alignment
+COARSE_MAX = 120.0    # seconds of phone audio used for the coarse search
+SEG_LEN = 15.0        # seconds per fine segment
 SEARCH_PAD = 1.0      # +/- seconds searched around the coarse estimate
-MIN_CONF = 1.5        # peak / next-best-peak ratio below which we refuse
+INLIER = 0.005        # segments within 5 ms of the fit count as agreeing
+MIN_AGREE = 0.5       # refuse if fewer than half the segments agree
 
 
 # ---------------------------------------------------------------- ffmpeg helpers
@@ -80,26 +81,53 @@ def decode(input_args, sr, start=None, dur=None, map_spec=None):
 
 
 # ---------------------------------------------------------------- alignment
-def locate(hay, needle, sr, exclude=0.05):
-    """Find where `needle` sits inside `hay` (GCC-PHAT). Returns (seconds, confidence)."""
-    if len(hay) < len(needle):
+def onset_env(x, sr, hop):
+    """Spectral-flux onset envelope (where notes/hits start), one value per `hop` samples.
+
+    Matching note attacks instead of raw waveforms is robust to tonal, repetitive
+    music, room reverb, different mic positions and phone AGC/compression."""
+    x = x / (np.sqrt(np.mean(x ** 2)) + 1e-9)
+    nper = 1 << int(np.ceil(np.log2(0.032 * sr)))          # ~32 ms window
+    win = np.hanning(nper).astype(np.float32)
+    f = np.fft.rfftfreq(nper, 1 / sr)
+    band = (f >= 80) & (f <= min(5000, sr / 2))
+    nfr = max(0, (len(x) - nper) // hop + 1)
+    out = np.zeros(nfr, np.float32)
+    prev = None
+    for s0 in range(0, nfr, 4096):
+        e0 = min(nfr, s0 + 4096)
+        idx = (np.arange(s0, e0) * hop)[:, None] + np.arange(nper)[None, :]
+        M = np.log1p(100 * np.abs(np.fft.rfft(x[idx] * win, axis=1)[:, band])).astype(np.float32)
+        d = np.diff(M, axis=0, prepend=(M[:1] if prev is None else prev[None]))
+        prev = M[-1]
+        out[s0:e0] = np.maximum(d, 0).sum(1)
+    w = max(1, int(0.3 * sr / hop))                        # remove slow loudness trend
+    out -= np.convolve(out, np.ones(w, np.float32) / w, "same")
+    return np.maximum(out, 0)
+
+
+def locate(hay, needle, rate, exclude=0.05):
+    """Cross-correlate envelopes: where does `needle` sit inside `hay`?
+    Returns (seconds, peak / next-best-peak)."""
+    if len(hay) < len(needle) or len(needle) < 8:
         return None, 0.0
+    hay = hay - hay.mean()
+    needle = needle - needle.mean()
     nfft = sfft.next_fast_len(len(hay) + len(needle), real=True)
-    R = sfft.rfft(hay, nfft) * np.conj(sfft.rfft(needle, nfft))
-    R /= np.abs(R) + 1e-12                      # phase transform: robust to EQ/AGC
-    c = sfft.irfft(R, nfft)[: len(hay) - len(needle) + 1]
+    c = sfft.irfft(sfft.rfft(hay, nfft) * np.conj(sfft.rfft(needle, nfft)), nfft)
+    c = c[: len(hay) - len(needle) + 1]
     k = int(np.argmax(c))
     d = 0.0
-    if 0 < k < len(c) - 1:                      # parabolic sub-sample refinement
+    if 0 < k < len(c) - 1:                                 # sub-frame refinement
         y0, y1, y2 = c[k - 1], c[k], c[k + 1]
         den = y0 - 2 * y1 + y2
         d = 0.5 * (y0 - y2) / den if den != 0 else 0.0
-    ex = int(exclude * sr)
+    ex = max(1, int(exclude * rate))
     mask = np.ones(len(c), bool)
     mask[max(0, k - ex): k + ex + 1] = False
     second = c[mask].max() if mask.any() else 0.0
     conf = float(c[k] / second) if second > 0 else float("inf")
-    return float(k + d) / sr, conf
+    return float(k + d) / rate, conf
 
 
 def decode_rec_window(rec_files, start, dur):
@@ -111,59 +139,65 @@ def decode_rec_window(rec_files, start, dur):
 
 
 def find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, want_drift):
-    # --- coarse: middle chunk of the phone audio vs. the whole recording
-    phone4 = resample_poly(phone16, 1, FINE_SR // COARSE_SR).astype(np.float32)
-    clen = min(COARSE_CHUNK, phone_dur)
+    """Returns (a, b, agreement, resid_ms) with recorder_time = a * phone_time + b."""
+    # --- coarse: onset envelope of up to 2 min of phone audio vs. the whole recording
+    crate = COARSE_SR / COARSE_HOP
+    clen = min(COARSE_MAX, phone_dur)
     cstart = max(0.0, (phone_dur - clen) / 2)
-    chunk = phone4[int(cstart * COARSE_SR): int((cstart + clen) * COARSE_SR)]
+    phone8 = resample_poly(phone16, 1, FINE_SR // COARSE_SR).astype(np.float32)
+    needle = onset_env(phone8[int(cstart * COARSE_SR): int((cstart + clen) * COARSE_SR)],
+                       COARSE_SR, COARSE_HOP)
     print(f"  coarse search: {clen:.0f}s of phone audio vs {rec_dur/60:.1f} min of recording...")
-    rec4 = decode(rec_in, COARSE_SR)
-    pad = np.zeros(len(chunk), np.float32)        # allow partial overlap at either end
-    pos, conf = locate(np.concatenate([pad, rec4, pad]), chunk, COARSE_SR)
-    del rec4
-    b0 = pos - len(pad) / COARSE_SR - cstart
-    print(f"  coarse offset: phone t=0 -> recorder {b0:+.3f}s  (confidence {conf:.1f})")
+    renv = onset_env(decode(rec_in, COARSE_SR), COARSE_SR, COARSE_HOP)
+    pad = np.zeros(len(needle), np.float32)        # allow partial overlap at either end
+    pos, conf = locate(np.concatenate([pad, renv, pad]), needle, crate)
+    del renv
+    b0 = pos - len(pad) / crate - cstart
+    print(f"  coarse offset: phone t=0 -> recorder {b0:+.3f}s  (peak ratio {conf:.1f})")
 
-    # --- fine: several short segments, each searched near the coarse estimate
-    n = 1 if phone_dur < 2 * SEG_LEN else int(np.clip(phone_dur // 20 + 2, 3, 16))
+    # --- fine: overlapping segments, each searched near the coarse estimate
+    frate = FINE_SR / FINE_HOP
     seg = min(SEG_LEN, phone_dur)
-    starts = np.linspace(0, max(phone_dur - seg, 0), n)
+    n = 1 if phone_dur <= seg + 1 else int(np.clip(np.ceil((phone_dur - seg) / 10) + 1, 3, 40))
     pts = []
-    for t in starts:
-        needle = phone16[int(t * FINE_SR): int((t + seg) * FINE_SR)]
-        if needle.size == 0 or np.sqrt(np.mean(needle ** 2)) < 1e-4:
+    for t in np.linspace(0, max(phone_dur - seg, 0), n):
+        ns = phone16[int(t * FINE_SR): int((t + seg) * FINE_SR)]
+        if ns.size == 0 or np.sqrt(np.mean(ns ** 2)) < 1e-4:
             continue                              # silent stretch, skip
         w0 = b0 + t - SEARCH_PAD
         if w0 < 0 or w0 + seg + 2 * SEARCH_PAD > rec_dur:
             continue                              # outside the recording
-        hay = decode_rec_window(rec_files, w0, seg + 2 * SEARCH_PAD)
-        if hay is None:
+        hs = decode_rec_window(rec_files, w0, seg + 2 * SEARCH_PAD)
+        if hs is None:
             continue
-        p, c = locate(hay, needle, FINE_SR)
-        if p is not None and c >= 2.0:
-            pts.append((t, w0 + p))
+        hay = onset_env(hs, FINE_SR, FINE_HOP)
+        p, _ = locate(hay, onset_env(ns, FINE_SR, FINE_HOP), frate)
+        if p is None or p < 0.01 or p > 2 * SEARCH_PAD - 0.01:
+            continue                              # hit the window edge: no real match
+        pts.append((t, w0 + p))
 
     if not pts:
-        print("  fine alignment found no reliable segments; using coarse offset.")
-        return 1.0, b0, conf, 0.0
+        print("  fine alignment found no usable segments; using coarse offset.")
+        return 1.0, b0, 0.0, float("nan")
     t = np.array([q[0] for q in pts])
     r = np.array([q[1] for q in pts])
-    if want_drift and len(pts) >= 3 and np.ptp(t) >= 30:
-        a, b = np.polyfit(t, r, 1)
-        res = r - (a * t + b)
-        keep = np.abs(res) < 0.003
-        if keep.sum() >= 3 and keep.sum() < len(t):
-            a, b = np.polyfit(t[keep], r[keep], 1)
-            res = r[keep] - (a * t[keep] + b)
-        if abs(a - 1) > 1e-3:                    # >1000 ppm is not clock drift
-            a, b = 1.0, float(np.median(r - t))
-            res = r - (t + b)
+    # robust fit: start from the median offset, keep segments that agree, then fit drift
+    b = float(np.median(r - t))
+    inl = np.abs(r - t - b) < 2 * INLIER
+    a = 1.0
+    if want_drift and inl.sum() >= 3 and np.ptp(t[inl]) >= 30:
+        a2, b2 = np.polyfit(t[inl], r[inl], 1)
+        if abs(a2 - 1) < 1e-3:                    # >1000 ppm is not clock drift
+            a, b = float(a2), float(b2)
     else:
-        a, b = 1.0, float(np.median(r - t))
-        res = r - (t + b)
-    resid_ms = float(np.max(np.abs(res)) * 1000) if len(res) else 0.0
-    print(f"  fine alignment: {len(pts)} segments, max residual {resid_ms:.2f} ms")
-    return float(a), float(b), conf, resid_ms
+        b = float(np.median((r - t)[inl]))
+    res = r - (a * t + b)
+    inl = np.abs(res) < INLIER
+    agree = inl.sum() / len(pts)
+    resid_ms = float(np.max(np.abs(res[inl])) * 1000) if inl.any() else float("nan")
+    print(f"  fine alignment: {inl.sum()}/{len(pts)} segments agree within "
+          f"{INLIER*1000:.0f} ms (max {resid_ms:.1f} ms)")
+    return a, b, agree, resid_ms
 
 
 # ---------------------------------------------------------------- loudness
@@ -181,16 +215,18 @@ def measure_lufs(rec_in, chain):
 # ---------------------------------------------------------------- self-check
 def verify(out, phone16, phone_dur, phone_shift, nudge_ms):
     """Re-measure the written file against the phone's own audio."""
+    frate = FINE_SR / FINE_HOP
     new16 = decode(["-i", out], FINE_SR, map_spec="0:a:0")
     errs = []
-    for t in np.linspace(0, max(phone_dur - 5, 0), 6):
-        needle = phone16[int(t * FINE_SR): int((t + 5) * FINE_SR)]
+    seg = min(10.0, phone_dur)
+    for t in np.linspace(0, max(phone_dur - seg, 0), 8):
         w0 = t + phone_shift - 0.5
-        if needle.size == 0 or w0 < 0:
+        if w0 < 0 or (w0 + seg + 1) * FINE_SR > len(new16):
             continue
-        hay = new16[int(w0 * FINE_SR): int((w0 + 6) * FINE_SR)]
-        p, c = locate(hay, needle, FINE_SR)
-        if p is not None and c >= 2.0:
+        needle = onset_env(phone16[int(t * FINE_SR): int((t + seg) * FINE_SR)], FINE_SR, FINE_HOP)
+        hay = onset_env(new16[int(w0 * FINE_SR): int((w0 + seg + 1) * FINE_SR)], FINE_SR, FINE_HOP)
+        p, _ = locate(hay, needle, frate)
+        if p is not None and 0.01 < p < 0.99:
             errs.append(((w0 + p) - (t + phone_shift)) * 1000)
     if not errs:
         print("  self-check: couldn't verify (no clean segments)")
@@ -259,10 +295,10 @@ def main():
         phone_dur = len(phone16) / FINE_SR
 
         print("Aligning...")
-        a, b, conf, resid = find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, not args.no_drift)
-        if conf < MIN_CONF and not args.force:
-            sys.exit(f"\nMatch confidence {conf:.2f} is too low - these may not be the same event. "
-                     "Re-run with --force to write it anyway.")
+        a, b, agree, resid = find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, not args.no_drift)
+        if agree < MIN_AGREE and not args.force:
+            sys.exit(f"\nOnly {agree:.0%} of segments agree on the offset - these may not be the same "
+                     "event. Re-run with --force to write it anyway.")
 
         # map output t=0 (file start) into recorder time
         b_out = b - a * (sa - s0) - a * args.nudge / 1000.0

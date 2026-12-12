@@ -4,7 +4,7 @@ Sync a Zoom H1essential (or any recorder) WAV to a phone video of the same event
 
 ## What it does
 
-1. **Finds the offset** by cross-correlating the phone's audio with the recorder (GCC-PHAT): a coarse search over the whole recording, then several fine segments for sub-millisecond precision.
+1. **Finds the offset** by matching note onsets (spectral-flux envelopes) between the phone's audio and the recorder: a coarse search over the whole recording, then overlapping 15 s segments that must agree within 5 ms. Onsets survive room reverb, different mic positions and phone AGC much better than raw waveform correlation, which fails on tonal, repetitive music like solo piano.
 2. **Corrects clock drift** between the phone and recorder (fits offset vs. time and resamples the recorder audio).
 3. **Levels the audio**: gentle compression, a target loudness (default −14 LUFS), and a peak limiter (default −1.5 dBFS).
 4. **Muxes** the new audio with the original video stream copied bit-for-bit (`-c:v copy`).

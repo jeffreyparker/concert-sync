@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 *_synced.mp4
 *_synced.mov
+_analysis/
