@@ -1,0 +1,35 @@
+# concert-sync
+
+Sync a Zoom H1essential (or any recorder) WAV to a phone video of the same event, level the audio, and mux it in **without re-encoding the video**.
+
+## What it does
+
+1. **Finds the offset** by cross-correlating the phone's audio with the recorder (GCC-PHAT): a coarse search over the whole recording, then several fine segments for sub-millisecond precision.
+2. **Corrects clock drift** between the phone and recorder (fits offset vs. time and resamples the recorder audio).
+3. **Levels the audio**: gentle compression, a target loudness (default −14 LUFS), and a peak limiter (default −1.5 dBFS).
+4. **Muxes** the new audio with the original video stream copied bit-for-bit (`-c:v copy`).
+
+Split recordings (H1 files that roll over at 2 GB) are joined in filename order. If the phone started before the recorder, the gap is filled with silence. If the clip doesn't match the recording, nothing is written.
+
+## Requirements
+
+- Python 3.9+ with `pip install numpy scipy`
+- ffmpeg + ffprobe 6 or newer on `PATH`
+
+## Usage
+
+Drag the video and WAV file(s) onto `Concert Sync.bat` (keep it next to `concert_sync.py`), or:
+
+```
+python concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
+```
+
+| Option | Default | |
+|---|---|---|
+| `-o OUT` | `<video>_synced.mp4` | output path |
+| `--lufs` | `-14` | target integrated loudness |
+| `--peak` | `-1.5` | peak ceiling, dBFS |
+| `--no-compress` | | gain + limiter only |
+| `--no-drift` | | skip clock-drift correction |
+| `--keep-phone-audio` | | keep phone audio as a 2nd, non-default track |
+| `--force` | | write output even if the match confidence is low |
