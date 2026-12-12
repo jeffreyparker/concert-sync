@@ -13,7 +13,7 @@ Split recordings (H1 files that roll over at 2 GB) are joined in filename order.
 
 ## Requirements
 
-- Python 3.9+ with `pip install numpy scipy`
+- [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`). It reads the script's inline metadata and fetches Python, numpy and scipy on first run. Plain Python with `pip install numpy scipy` also works.
 - ffmpeg + ffprobe 6 or newer on `PATH`
 
 ## Usage
@@ -21,7 +21,7 @@ Split recordings (H1 files that roll over at 2 GB) are joined in filename order.
 Drag the video and WAV file(s) onto `Concert Sync.bat` (keep it next to `concert_sync.py`), or:
 
 ```
-python concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
+uv run concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
 ```
 
 | Option | Default | |

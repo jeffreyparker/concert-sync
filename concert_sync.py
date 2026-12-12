@@ -1,4 +1,11 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "numpy",
+#     "scipy",
+# ]
+# ///
 """
 concert_sync.py - Sync a Zoom H1essential recording to a phone video of the same
 event, level the audio, and mux it in WITHOUT re-encoding the video.
@@ -15,7 +22,8 @@ Options:
     --keep-phone-audio  keep the phone's audio as a 2nd (non-default) track
     --force             write output even if the match looks unreliable
 
-Needs: ffmpeg + ffprobe (version 6+) on PATH, and `pip install numpy scipy`.
+Needs: ffmpeg + ffprobe (version 6+) on PATH. Run with `uv run concert_sync.py ...`
+and uv installs numpy/scipy automatically (or `pip install numpy scipy`).
 """
 import argparse
 import json
