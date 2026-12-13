@@ -3,7 +3,6 @@
 # requires-python = ">=3.9"
 # dependencies = [
 #     "numpy",
-#     "scipy",
 # ]
 # ///
 """
@@ -25,7 +24,7 @@ Options:
                         (positive = later, negative = earlier)
 
 Needs: ffmpeg + ffprobe (version 6+) on PATH. Run with `uv run concert_sync.py ...`
-and uv installs numpy/scipy automatically (or `pip install numpy scipy`).
+and uv installs numpy automatically (or `pip install numpy`).
 """
 import argparse
 import json
@@ -36,8 +35,6 @@ import sys
 import tempfile
 
 import numpy as np
-from scipy import fft as sfft
-from scipy.signal import resample_poly
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv"}
 AUDIO_EXT = {".wav", ".bwf", ".flac", ".wv"}
@@ -51,6 +48,21 @@ MIN_AGREE = 0.5       # refuse if fewer than half the segments agree
 
 
 # ---------------------------------------------------------------- ffmpeg helpers
+def tool(name):
+    """ffmpeg/ffprobe for the standalone build: one placed next to the executable wins
+    (so the bundled LGPL ffmpeg can be replaced), then the bundled copy, then PATH."""
+    exe = name + (".exe" if os.name == "nt" else "")
+    dirs = []
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", "")
+        dirs += [os.path.dirname(sys.executable), os.path.join(base, "ffmpeg", "bin")]
+    for d in dirs:
+        path = os.path.join(d, exe)
+        if d and os.path.isfile(path):
+            return path
+    return name
+
+
 def run(cmd):
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
@@ -60,7 +72,7 @@ def run(cmd):
 
 
 def ffprobe_json(path):
-    out = run(["ffprobe", "-v", "error", "-show_entries",
+    out = run([tool("ffprobe"), "-v", "error", "-show_entries",
                "format=start_time,duration:stream=index,codec_type,start_time,sample_rate,duration",
                "-of", "json", path]).stdout
     return json.loads(out)
@@ -68,7 +80,7 @@ def ffprobe_json(path):
 
 def decode(input_args, sr, start=None, dur=None, map_spec=None):
     """Decode audio to mono float32 at `sr`. start/dur in seconds (input seek)."""
-    cmd = ["ffmpeg", "-v", "error", "-nostdin"]
+    cmd = [tool("ffmpeg"), "-v", "error", "-nostdin"]
     if start is not None:
         cmd += ["-ss", f"{max(start, 0):.6f}"]
     if dur is not None:
@@ -113,8 +125,8 @@ def locate(hay, needle, rate, exclude=0.05):
         return None, 0.0
     hay = hay - hay.mean()
     needle = needle - needle.mean()
-    nfft = sfft.next_fast_len(len(hay) + len(needle), real=True)
-    c = sfft.irfft(sfft.rfft(hay, nfft) * np.conj(sfft.rfft(needle, nfft)), nfft)
+    nfft = 1 << int(np.ceil(np.log2(len(hay) + len(needle))))
+    c = np.fft.irfft(np.fft.rfft(hay, nfft) * np.conj(np.fft.rfft(needle, nfft)), nfft)
     c = c[: len(hay) - len(needle) + 1]
     k = int(np.argmax(c))
     d = 0.0
@@ -141,13 +153,12 @@ def decode_rec_window(rec_files, start, dur):
     return np.concatenate(parts) if parts else None
 
 
-def find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, want_drift):
+def find_alignment(phone16, phone8, rec_in, rec_files, rec_dur, phone_dur, want_drift):
     """Returns (a, b, agreement, resid_ms) with recorder_time = a * phone_time + b."""
     # --- coarse: onset envelope of up to 2 min of phone audio vs. the whole recording
     crate = COARSE_SR / COARSE_HOP
     clen = min(COARSE_MAX, phone_dur)
     cstart = max(0.0, (phone_dur - clen) / 2)
-    phone8 = resample_poly(phone16, 1, FINE_SR // COARSE_SR).astype(np.float32)
     needle = onset_env(phone8[int(cstart * COARSE_SR): int((cstart + clen) * COARSE_SR)],
                        COARSE_SR, COARSE_HOP)
     print(f"  coarse search: {clen:.0f}s of phone audio vs {rec_dur/60:.1f} min of recording...")
@@ -205,7 +216,7 @@ def find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, want_drift):
 
 # ---------------------------------------------------------------- loudness
 def measure_lufs(rec_in, chain):
-    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", *rec_in,
+    cmd = [tool("ffmpeg"), "-hide_banner", "-nostats", "-nostdin", *rec_in,
            "-filter_complex", f"[0:a]{chain},ebur128=framelog=quiet[o]",
            "-map", "[o]", "-f", "null", "-"]
     err = run(cmd).stderr.decode(errors="replace")
@@ -295,10 +306,11 @@ def main():
         print(f"Video: {video}  ({vid_dur/60:.1f} min)")
         print("Decoding phone audio...")
         phone16 = decode(["-i", video], FINE_SR, map_spec="0:a:0")
+        phone8 = decode(["-i", video], COARSE_SR, map_spec="0:a:0")
         phone_dur = len(phone16) / FINE_SR
 
         print("Aligning...")
-        a, b, agree, resid = find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, not args.no_drift)
+        a, b, agree, resid = find_alignment(phone16, phone8, rec_in, rec_files, rec_dur, phone_dur, not args.no_drift)
         if agree < MIN_AGREE and not args.force:
             sys.exit(f"\nOnly {agree:.0%} of segments agree on the offset - these may not be the same "
                      "event. Re-run with --force to write it anyway.")
@@ -333,7 +345,7 @@ def main():
                   f"alimiter=limit={limit:.4f}:attack=5:release=80:level=0:latency=1"]
 
         print(f"Writing {out} (video stream copied, not re-encoded)...")
-        cmd = ["ffmpeg", "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
+        cmd = [tool("ffmpeg"), "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
                "-i", video, *rec_in,
                "-filter_complex", f"[1:a]{','.join(chain)}[a]",
                "-map", "0:v:0", "-map", "[a]"]
@@ -359,5 +371,32 @@ def main():
         os.rmdir(tmpdir)
 
 
+def entry():
+    """Run main(); in the Windows standalone build keep the console open at the end,
+    since it is usually launched by dragging files onto the .exe."""
+    pause = (getattr(sys, "frozen", False) and os.name == "nt"
+             and not os.environ.get("CONCERT_SYNC_NO_PAUSE"))
+    code = 0
+    try:
+        if pause and len(sys.argv) == 1:
+            print("concert-sync: drag a phone video and its recorder file(s) together onto\n"
+                  "concert-sync.exe, or run  concert-sync.exe --help  from a terminal.")
+        else:
+            main()
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+            code = 1
+        else:
+            code = e.code or 0
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        code = 1
+    if pause:
+        input("\nPress Enter to close...")
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    main()
+    entry()

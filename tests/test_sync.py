@@ -3,7 +3,6 @@
 # requires-python = ">=3.9"
 # dependencies = [
 #     "numpy",
-#     "scipy",
 # ]
 # ///
 """
@@ -15,6 +14,9 @@ resampling, phone EQ, noise, AAC), runs the real script, and checks the result
 against the known ground truth.
 
     uv run tests/test_sync.py          (needs ffmpeg + ffprobe 6+ on PATH)
+
+Set CONCERT_SYNC_CMD to test a standalone build instead of the script, e.g.
+    CONCERT_SYNC_CMD=dist/concert-sync uv run tests/test_sync.py
 """
 import json
 import os
@@ -23,7 +25,6 @@ import sys
 import tempfile
 
 import numpy as np
-from scipy.io import wavfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "concert_sync.py")
@@ -31,6 +32,8 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 import concert_sync as cs  # noqa: E402
 
 SR = 48000
+EXE = os.environ.get("CONCERT_SYNC_CMD")
+EXE = os.path.abspath(EXE) if EXE else None   # resolve before tests chdir
 failures = []
 
 
@@ -82,7 +85,10 @@ def make_music(dur, seed):
 
 
 def write_wav(path, stereo):
-    wavfile.write(path, SR, stereo.astype(np.float32))
+    """Write 32-bit float stereo WAV (like a float recorder) via ffmpeg."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2",
+                    "-i", "-", "-c:a", "pcm_f32le", path],
+                   input=np.ascontiguousarray(stereo, dtype=np.float32).tobytes(), check=True)
 
 
 def make_phone(path, rec_wav, start, dur, drift=1.0, tags=()):
@@ -96,12 +102,14 @@ def make_phone(path, rec_wav, start, dur, drift=1.0, tags=()):
        f"[1:a]asetrate={SR}*{drift},aresample=44100,highpass=f=300,lowpass=f=6000,volume=6[a1];"
        f"anoisesrc=color=white:a=0.003:r=44100:d={dur + 1}[n];"
        f"[a1][n]amix=2:normalize=0,atrim=0:{dur}[a]",
-       "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
+       "-map", "0:v", "-map", "[a]", "-c:v", "mpeg4", "-q:v", "5",
        "-c:a", "aac", "-b:a", "128k", *meta, "-movflags", "use_metadata_tags", path)
 
 
 def run_sync(*args):
-    p = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True)
+    base = [EXE] if EXE else [sys.executable, SCRIPT]
+    env = dict(os.environ, CONCERT_SYNC_NO_PAUSE="1")
+    p = subprocess.run([*base, *args], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout + p.stderr
 
 

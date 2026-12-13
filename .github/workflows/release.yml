@@ -1,0 +1,112 @@
+name: release
+
+# Builds standalone executables (Python, numpy and an LGPL ffmpeg bundled in),
+# tests each one with the full test suite, and attaches them to a GitHub Release
+# when a version tag (v1.0.0, ...) is pushed. Run it manually to build without releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            ff: win64
+            asset: concert-sync-windows-x64
+            exe: concert-sync.exe
+          - os: ubuntu-22.04          # older glibc = runs on more Linux distros
+            ff: linux64
+            asset: concert-sync-linux-x64
+            exe: concert-sync
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Fetch LGPL ffmpeg (BtbN shared build)
+        run: |
+          base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+          name=ffmpeg-master-latest-${{ matrix.ff }}-lgpl-shared
+          mkdir -p ff stage/bin
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -fsSL -o ff.zip "$base/$name.zip" && unzip -q ff.zip -d ff
+            cp ff/$name/bin/ffmpeg.exe ff/$name/bin/ffprobe.exe ff/$name/bin/*.dll stage/bin/
+          else
+            curl -fsSL -o ff.tar.xz "$base/$name.tar.xz" && tar xf ff.tar.xz -C ff
+            mkdir -p stage/lib
+            cp ff/$name/bin/ffmpeg ff/$name/bin/ffprobe stage/bin/
+            for f in ff/$name/lib/*.so.*; do
+              n=$(basename "$f")
+              if [[ $n =~ ^lib[a-z]+\.so\.[0-9]+$ ]]; then cp -L "$f" "stage/lib/$n"; fi
+            done
+          fi
+          cp ff/$name/LICENSE.txt FFMPEG-LICENSE.txt
+          stage/bin/ffmpeg -hide_banner -version | head -1 | tee FFMPEG-VERSION.txt
+          # the tests generate their media with this same ffmpeg
+          echo "$PWD/ff/$name/bin" >> "$GITHUB_PATH"
+
+      - name: Build executable
+        run: >
+          FFMPEG_DIR="$PWD/stage"
+          uv run --no-project --python 3.12 --with pyinstaller --with numpy
+          pyinstaller --distpath dist --workpath build packaging/concert-sync.spec
+
+      - name: Test the executable
+        env:
+          CONCERT_SYNC_CMD: dist/${{ matrix.exe }}
+        run: uv run --python 3.12 tests/test_sync.py
+
+      - name: Package
+        run: |
+          d=pkg/${{ matrix.asset }}
+          mkdir -p "$d"
+          cp dist/${{ matrix.exe }} LICENSE README.md FFMPEG-LICENSE.txt FFMPEG-VERSION.txt "$d/"
+          cat > "$d/THIRD-PARTY.txt" <<EOF
+          concert-sync bundles these unmodified third-party components:
+
+          FFmpeg (LGPL 2.1 or later) - see FFMPEG-LICENSE.txt and FFMPEG-VERSION.txt
+            Build: https://github.com/BtbN/FFmpeg-Builds (lgpl-shared, ${{ matrix.ff }})
+            Source: https://git.ffmpeg.org/ffmpeg.git (the commit is in FFMPEG-VERSION.txt)
+            The FFmpeg libraries are separate files inside the executable's bundle and can be
+            replaced: put your own ffmpeg/ffprobe next to the executable, or run the Python
+            script (concert_sync.py) with any ffmpeg on PATH.
+          Python (PSF License) - https://www.python.org/
+          NumPy (BSD 3-Clause) and its bundled OpenBLAS (BSD 3-Clause) - https://numpy.org/
+          PyInstaller bootloader (GPL with a bootloader exception) - https://pyinstaller.org/
+          EOF
+          cd pkg
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip ../${{ matrix.asset }}.zip ${{ matrix.asset }} > /dev/null
+          else
+            tar czf ../${{ matrix.asset }}.tar.gz ${{ matrix.asset }}
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}.*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          generate_release_notes: true
