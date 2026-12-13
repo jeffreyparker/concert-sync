@@ -40,7 +40,7 @@ jobs:
           name=ffmpeg-master-latest-${{ matrix.ff }}-lgpl-shared
           mkdir -p ff stage/bin
           if [ "$RUNNER_OS" = Windows ]; then
-            curl -fsSL -o ff.zip "$base/$name.zip" && unzip -q ff.zip -d ff
+            curl -fsSL -o ff.zip "$base/$name.zip" && 7z x -y -off ff.zip > /dev/null
             cp ff/$name/bin/ffmpeg.exe ff/$name/bin/ffprobe.exe ff/$name/bin/*.dll stage/bin/
           else
             curl -fsSL -o ff.tar.xz "$base/$name.tar.xz" && tar xf ff.tar.xz -C ff
