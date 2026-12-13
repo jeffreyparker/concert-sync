@@ -28,20 +28,28 @@ Done. Output loudness -14.1 LUFS -> 20261212_162009_synced.mp4
 
 ## Install
 
+### Standalone download (Windows, Linux)
+
+Get `concert-sync-windows-x64.zip` or `concert-sync-linux-x64.tar.gz` from the [latest release](https://github.com/jeffreyparker/concert-sync/releases/latest). It's one executable with Python, numpy and ffmpeg built in, so there's nothing else to install. On Windows, drag the video and the recorder file(s) together onto `concert-sync.exe`. The window stays open until you press Enter.
+
+The executable is about 100 MB, mostly ffmpeg, and takes a second or two to start because it unpacks itself. It isn't code-signed, so Windows SmartScreen may warn about it the first time (choose *More info → Run anyway*). There's no macOS build yet; use the script below.
+
+### Run the script
+
 You need two things on your `PATH`:
 
-- **[uv](https://docs.astral.sh/uv/)**: on first run it fetches Python, numpy and scipy itself (the script declares them inline, per [PEP 723](https://peps.python.org/pep-0723/)).
+- **[uv](https://docs.astral.sh/uv/)**: on first run it fetches Python and numpy itself (the script declares them inline, per [PEP 723](https://peps.python.org/pep-0723/)).
   Windows: `winget install astral-sh.uv` · macOS: `brew install uv` · Linux: see the uv docs
 - **ffmpeg 6 or newer** (with ffprobe).
   Windows: `winget install Gyan.FFmpeg` · macOS: `brew install ffmpeg` · Linux: your package manager
 
-Then clone or download this repo. If you don't want uv, plain Python 3.9+ with `pip install numpy scipy` works too.
+Then clone or download this repo. If you don't want uv, plain Python 3.9+ with `pip install numpy` works too.
 
 ## Usage
 
-**Windows:** drag the video and the recorder file(s) together onto `Concert Sync.bat`.
+**Windows (script):** drag the video and the recorder file(s) together onto `Concert Sync.bat`.
 
-**Anywhere:**
+**Anywhere** (or use `concert-sync` / `concert-sync.exe` in place of `uv run concert_sync.py`):
 
 ```
 uv run concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
@@ -93,6 +101,12 @@ uv run tests/test_sync.py
 
 The tests build a synthetic concert (repetitive plucked notes) plus damaged phone clips (clock drift, resampling, phone EQ, noise, AAC). They then check sync accuracy against the ground truth, bit-for-bit video and phone-audio copies, metadata, loudness, split recorder files, a phone that started early, WavPack input, and refusal of a mismatched recording. CI runs them on Linux and Windows.
 
+To test a standalone build instead of the script: `CONCERT_SYNC_CMD=dist/concert-sync uv run tests/test_sync.py`.
+
+## Releases
+
+Pushing a version tag (`git tag v1.0.0 && git push --tags`) runs `.github/workflows/release.yml`. It builds the Windows and Linux executables with PyInstaller (`packaging/concert-sync.spec`), bundling an unmodified LGPL shared build of ffmpeg from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). It then runs the full test suite against each executable and attaches the zips, with license notices, to a GitHub Release. Run the workflow manually from the Actions tab to build without releasing.
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The standalone downloads also contain ffmpeg (LGPL 2.1+), Python, NumPy and OpenBLAS under their own licenses; see `THIRD-PARTY.txt` in each download. An `ffmpeg`/`ffprobe` placed next to the executable is used in place of the bundled one.
