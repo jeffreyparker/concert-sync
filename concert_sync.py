@@ -40,7 +40,7 @@ from scipy import fft as sfft
 from scipy.signal import resample_poly
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv"}
-AUDIO_EXT = {".wav", ".bwf", ".flac"}
+AUDIO_EXT = {".wav", ".bwf", ".flac", ".wv"}
 COARSE_SR, COARSE_HOP = 8000, 80   # 10 ms onset frames for the whole-recording search
 FINE_SR, FINE_HOP = 16000, 32      # 2 ms onset frames for precise alignment
 COARSE_MAX = 120.0    # seconds of phone audio used for the coarse search

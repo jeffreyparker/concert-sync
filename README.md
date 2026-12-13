@@ -9,7 +9,7 @@ Sync a Zoom H1essential (or any recorder) WAV to a phone video of the same event
 3. **Levels the audio**: gentle compression, a target loudness (default −14 LUFS), and a peak limiter (default −1.5 dBFS).
 4. **Muxes** the new audio with the original video stream copied bit-for-bit (`-c:v copy`). The phone's original audio is kept, untouched, as a second track.
 
-Split recordings (H1 files that roll over at 2 GB) are joined in filename order. If the phone started before the recorder, the gap is filled with silence. If the clip doesn't match the recording, nothing is written.
+Recorder files can be WAV, WavPack (`.wv`, lossless incl. 32-bit float) or FLAC. Split recordings (H1 files that roll over at 2 GB) are joined in filename order. If the phone started before the recorder, the gap is filled with silence. If the clip doesn't match the recording, nothing is written.
 
 ## Requirements
 
