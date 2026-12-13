@@ -19,7 +19,7 @@ Options:
     --peak -1.5         peak ceiling (dBFS)
     --no-compress       skip the gentle compressor (just gain + limiter)
     --no-drift          don't correct clock drift
-    --keep-phone-audio  keep the phone's audio as a 2nd (non-default) track
+    --no-phone-audio    don't keep the phone's original audio as a 2nd track
     --force             write output even if the match looks unreliable
     --nudge MS          shift the recorder audio by MS milliseconds after syncing
                         (positive = later, negative = earlier)
@@ -245,7 +245,8 @@ def main():
     ap.add_argument("--peak", type=float, default=-1.5)
     ap.add_argument("--no-compress", action="store_true")
     ap.add_argument("--no-drift", action="store_true")
-    ap.add_argument("--keep-phone-audio", action="store_true")
+    ap.add_argument("--no-phone-audio", action="store_true")
+    ap.add_argument("--keep-phone-audio", action="store_true", help=argparse.SUPPRESS)  # now the default
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--nudge", type=float, default=0.0, metavar="MS")
     args = ap.parse_args()
@@ -334,11 +335,14 @@ def main():
                "-i", video, *rec_in,
                "-filter_complex", f"[1:a]{','.join(chain)}[a]",
                "-map", "0:v:0", "-map", "[a]"]
-        if args.keep_phone_audio:
+        keep_phone = not args.no_phone_audio
+        if keep_phone:
             cmd += ["-map", "0:a:0"]
         cmd += ["-c:v", "copy", "-c:a:0", "aac", "-b:a:0", "320k"]
-        if args.keep_phone_audio:
-            cmd += ["-c:a:1", "copy", "-disposition:a:0", "default", "-disposition:a:1", "0"]
+        cmd += ["-metadata:s:a:0", "title=Recorder (synced)", "-metadata:s:a:0", "handler_name=Recorder (synced)"]
+        if keep_phone:
+            cmd += ["-c:a:1", "copy", "-disposition:a:0", "default", "-disposition:a:1", "0",
+                    "-metadata:s:a:1", "title=Phone (original)", "-metadata:s:a:1", "handler_name=Phone (original)"]
         cmd += ["-map_metadata", "0", "-movflags", "+faststart", out]
         run(cmd)
 
