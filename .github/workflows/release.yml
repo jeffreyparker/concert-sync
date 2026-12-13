@@ -54,7 +54,9 @@ jobs:
           cp ff/$name/LICENSE.txt FFMPEG-LICENSE.txt
           stage/bin/ffmpeg -hide_banner -version | head -1 | tee FFMPEG-VERSION.txt
           # the tests generate their media with this same ffmpeg
-          echo "$PWD/ff/$name/bin" >> "$GITHUB_PATH"
+          bin="$PWD/ff/$name/bin"
+          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin"); fi
+          echo "$bin" >> "$GITHUB_PATH"
 
       - name: Build executable
         run: >
