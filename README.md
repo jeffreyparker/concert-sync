@@ -36,3 +36,9 @@ uv run concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
 | `--nudge MS` | `0` | shift the recorder audio after syncing (+ = later) |
 
 After writing, the script re-checks the output against the phone's own audio and prints the remaining offset. If that's near 0 ms but it still looks off, the phone's own audio/video were offset (sound travel time from the stage, or phone recording latency). Fix by eye with `--nudge`, e.g. `--nudge -60`.
+
+## Archiving the recorder WAV
+
+H1essential WAVs are 32-bit float, which FLAC can't store losslessly. `Compress WAV.bat` converts them to WavPack instead: drag one or more WAVs onto it and each becomes a `.wv` next to the original (`wavpack -hhx3 -m`), then gets verified against its stored MD5 (`wvunpack -vm`). Expect roughly half the size. Originals are never changed, and an existing `.wv` is never overwritten. `wvunpack file.wv` restores the exact original WAV, and `concert_sync.py` accepts `.wv` directly.
+
+Requires the WavPack command-line tools from [wavpack.com](https://www.wavpack.com) on `PATH`.
