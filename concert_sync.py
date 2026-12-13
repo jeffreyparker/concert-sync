@@ -7,11 +7,11 @@
 # ]
 # ///
 """
-concert_sync.py - Sync a Zoom H1essential recording to a phone video of the same
-event, level the audio, and mux it in WITHOUT re-encoding the video.
+concert_sync.py - Sync a separate audio recording (e.g. a Zoom H1essential) to a phone
+video of the same event, level the audio, and mux it in WITHOUT re-encoding the video.
 
 Usage (files in any order, drag-and-drop friendly):
-    python concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
+    uv run concert_sync.py phone.mp4 ZOOM0001.WAV [ZOOM0001_02.WAV ...] [options]
 
 Options:
     -o OUT              output file (default: <video>_synced.<ext>)
@@ -59,8 +59,8 @@ def run(cmd):
     return p
 
 
-def ffprobe_json(path, extra=()):
-    out = run(["ffprobe", "-v", "error", *extra, "-show_entries",
+def ffprobe_json(path):
+    out = run(["ffprobe", "-v", "error", "-show_entries",
                "format=start_time,duration:stream=index,codec_type,start_time,sample_rate,duration",
                "-of", "json", path]).stdout
     return json.loads(out)
@@ -131,11 +131,14 @@ def locate(hay, needle, rate, exclude=0.05):
 
 
 def decode_rec_window(rec_files, start, dur):
-    """Seek inside the individual WAV that holds the window (sample-accurate)."""
+    """Decode [start, start+dur) of the joined recording, seeking inside each WAV
+    (sample-accurate) and stitching across split-file boundaries."""
+    parts = []
     for path, f0, fdur in rec_files:
-        if f0 <= start and start + dur <= f0 + fdur:
-            return decode(["-i", path], FINE_SR, start=start - f0, dur=dur)
-    return None                                   # spans a file boundary: skip
+        a, b = max(start, f0), min(start + dur, f0 + fdur)
+        if b > a:
+            parts.append(decode(["-i", path], FINE_SR, start=a - f0, dur=b - a))
+    return np.concatenate(parts) if parts else None
 
 
 def find_alignment(phone16, rec_in, rec_files, rec_dur, phone_dur, want_drift):
@@ -246,7 +249,6 @@ def main():
     ap.add_argument("--no-compress", action="store_true")
     ap.add_argument("--no-drift", action="store_true")
     ap.add_argument("--no-phone-audio", action="store_true")
-    ap.add_argument("--keep-phone-audio", action="store_true", help=argparse.SUPPRESS)  # now the default
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--nudge", type=float, default=0.0, metavar="MS")
     args = ap.parse_args()
