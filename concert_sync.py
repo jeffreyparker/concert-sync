@@ -343,8 +343,10 @@ def main():
         if keep_phone:
             cmd += ["-c:a:1", "copy", "-disposition:a:0", "default", "-disposition:a:1", "0",
                     "-metadata:s:a:1", "title=Phone (original)", "-metadata:s:a:1", "handler_name=Phone (original)"]
-        cmd += ["-map_metadata", "0", "-movflags", "+faststart", out]
+        cmd += ["-map_metadata", "0", "-movflags", "+faststart+use_metadata_tags", out]
         run(cmd)
+        st = os.stat(video)                       # keep the original's date for gallery sorting
+        os.utime(out, (st.st_atime, st.st_mtime))
 
         final = measure_lufs(["-i", out], "anull")
         verify(out, phone16, phone_dur, sa - s0, args.nudge)
